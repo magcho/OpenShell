@@ -105,11 +105,13 @@ pub struct DockerPreflight {
 ///
 /// These cover common container runtimes on macOS and Linux:
 /// - `/var/run/docker.sock` — default for Docker Desktop, `OrbStack`, Colima
+/// - `$HOME/.rd/docker.sock` — Rancher Desktop (without administrative access)
 /// - `$HOME/.colima/docker.sock` — Colima (older installs)
 /// - `$HOME/.orbstack/run/docker.sock` — `OrbStack` (if symlink is missing)
 const WELL_KNOWN_SOCKET_PATHS: &[&str] = &[
     "/var/run/docker.sock",
     // Expanded at runtime via home_dir():
+    // ~/.rd/docker.sock
     // ~/.colima/docker.sock
     // ~/.orbstack/run/docker.sock
 ];
@@ -219,6 +221,7 @@ fn find_alternative_sockets() -> Vec<String> {
     // Check home-relative paths
     if let Some(home) = home_dir() {
         let home_sockets = [
+            format!("{home}/.rd/docker.sock"),
             format!("{home}/.colima/docker.sock"),
             format!("{home}/.orbstack/run/docker.sock"),
         ];
@@ -234,6 +237,52 @@ fn find_alternative_sockets() -> Vec<String> {
 
 fn home_dir() -> Option<String> {
     std::env::var("HOME").ok()
+}
+
+/// Resolve the host gateway address for `extra_hosts` entries.
+///
+/// Docker Desktop supports the special `host-gateway` magic value which maps
+/// to the host machine's IP address. Other runtimes (Rancher Desktop, older
+/// Docker Engine builds) may not support it. This function tries to detect
+/// runtime support and falls back to extracting the default bridge network
+/// gateway IP via the Docker API when `host-gateway` is unavailable.
+async fn resolve_host_gateway(docker: &Docker) -> String {
+    // Check whether the runtime advertises host-gateway support by looking at
+    // the Docker info SecurityOptions or version string. Since there's no
+    // explicit API flag, we try the bridge-gateway approach first and only use
+    // "host-gateway" if we can't determine the IP.
+    if let Ok(gateway_ip) = bridge_gateway_ip(docker).await {
+        tracing::debug!("Resolved host gateway from bridge network: {gateway_ip}");
+        return gateway_ip;
+    }
+
+    // Fallback: assume the runtime supports host-gateway (Docker Desktop).
+    tracing::debug!("Could not resolve bridge gateway IP, using host-gateway");
+    "host-gateway".to_string()
+}
+
+/// Extract the gateway IP of the default `bridge` network.
+///
+/// This is the IP the Docker host is reachable at from within containers
+/// attached to bridge networks. On most installations this is `172.17.0.1`.
+async fn bridge_gateway_ip(docker: &Docker) -> std::result::Result<String, String> {
+    let network = docker
+        .inspect_network("bridge", None::<InspectNetworkOptions>)
+        .await
+        .map_err(|e| format!("failed to inspect bridge network: {e}"))?;
+
+    let ipam = network.ipam.ok_or("bridge network has no IPAM config")?;
+    let configs = ipam.config.ok_or("bridge IPAM has no config entries")?;
+
+    for cfg in &configs {
+        if let Some(ref gw) = cfg.gateway {
+            if !gw.is_empty() {
+                return Ok(gw.clone());
+            }
+        }
+    }
+
+    Err("no gateway found in bridge network IPAM config".to_string())
 }
 
 /// Create an SSH Docker client from remote options.
@@ -522,6 +571,12 @@ pub async fn ensure_container(
     );
     let exposed_ports = vec!["30051/tcp".to_string()];
 
+    // Resolve the host gateway address. Docker Desktop supports the special
+    // "host-gateway" value, but other runtimes (e.g. Rancher Desktop) may not.
+    // Fall back to the default bridge gateway IP when "host-gateway" is
+    // unavailable.
+    let host_gateway = resolve_host_gateway(docker).await;
+
     let mut host_config = HostConfig {
         privileged: Some(true),
         // Use host cgroup namespace so k3s kubelet can manage cgroup controllers
@@ -536,8 +591,8 @@ pub async fn ensure_container(
         // This allows both the entrypoint script and the running gateway
         // process to reach services on the Docker host.
         extra_hosts: Some(vec![
-            "host.docker.internal:host-gateway".to_string(),
-            "host.openshell.internal:host-gateway".to_string(),
+            format!("host.docker.internal:{host_gateway}"),
+            format!("host.openshell.internal:{host_gateway}"),
         ]),
         ..Default::default()
     };

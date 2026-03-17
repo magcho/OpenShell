@@ -110,13 +110,37 @@ setup_dns_proxy() {
     echo "Configured k3s DNS to use ${CONTAINER_IP} (proxied to Docker DNS)"
 }
 
+# Fallback: use the container's default gateway as DNS forwarder.
+# Some runtimes (Rancher Desktop, Colima) don't expose the DOCKER_OUTPUT
+# iptables chain but the VM's default gateway typically forwards DNS.
+setup_dns_gateway_fallback() {
+    GATEWAY_IP=$(ip -4 route | awk '/default/ { print $3; exit }')
+    if [ -z "$GATEWAY_IP" ]; then
+        echo "Warning: Could not determine default gateway for DNS fallback"
+        return 1
+    fi
+
+    # Probe whether the gateway actually responds to DNS queries
+    if nslookup ghcr.io "$GATEWAY_IP" >/dev/null 2>&1; then
+        echo "nameserver $GATEWAY_IP" > "$RESOLV_CONF"
+        echo "Configured k3s DNS to use default gateway ${GATEWAY_IP} (fallback)"
+        return 0
+    fi
+
+    echo "Warning: Default gateway ${GATEWAY_IP} does not respond to DNS queries"
+    return 1
+}
+
 if ! setup_dns_proxy; then
-    echo "DNS proxy setup failed, falling back to public DNS servers"
-    echo "Note: this may not work on Docker Desktop (Mac/Windows)"
-    cat > "$RESOLV_CONF" <<EOF
+    echo "DNS proxy setup failed, trying default gateway as DNS forwarder"
+    if ! setup_dns_gateway_fallback; then
+        echo "Gateway DNS fallback also failed, using public DNS servers"
+        echo "Note: this may not work on Docker Desktop (Mac/Windows)"
+        cat > "$RESOLV_CONF" <<EOF
 nameserver 8.8.8.8
 nameserver 8.8.4.4
 EOF
+    fi
 fi
 
 # ---------------------------------------------------------------------------

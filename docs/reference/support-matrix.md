@@ -25,6 +25,7 @@ The following software must be installed on the host before using the OpenShell 
 | Component                       | Minimum Version | Notes                                           |
 | ------------------------------- | --------------- | ----------------------------------------------- |
 | Docker Desktop or Docker Engine | 28.04           | Must be running before any `openshell` command. |
+| Rancher Desktop (moby engine)   | 1.17+           | Experimental. Requires moby (dockerd) engine, administrative access enabled, and network tunnel enabled. See notes below. |
 
 ## Sandbox Runtime Versions
 
@@ -59,7 +60,15 @@ OpenShell enforces sandbox isolation through two Linux kernel security modules:
 | [Landlock LSM](https://docs.kernel.org/security/landlock.html) | Recommended | Enforces filesystem access restrictions at the kernel level. The `best_effort` compatibility mode uses the highest Landlock ABI the host kernel supports. The `hard_requirement` mode fails sandbox creation if the required ABI is unavailable. |
 | seccomp                                                        | Required    | Filters dangerous system calls. Available on all modern Linux kernels (3.17+).                                                                                                                                                                   |
 
-On macOS, these kernel modules run inside the Docker Desktop Linux VM, not on the host kernel.
+On macOS, these kernel modules run inside the Docker Desktop Linux VM (or the Lima VM when using Rancher Desktop), not on the host kernel.
+
+## Rancher Desktop Configuration
+
+Rancher Desktop is experimentally supported with the following required settings:
+
+1. **Container Engine**: Select `dockerd (moby)` in Preferences > Container Engine. The containerd engine is not compatible because OpenShell uses the Docker API.
+2. **Administrative Access**: Enable in Preferences > Application > General. This creates the Docker socket at `/var/run/docker.sock`. Without it, set `DOCKER_HOST=unix://$HOME/.rd/docker.sock`.
+3. **Network Tunnel**: Enable in Preferences > Network. This is required for custom bridge network connectivity used by OpenShell gateway containers.
 
 ## Agent Compatibility
 
